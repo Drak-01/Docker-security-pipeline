@@ -1,4 +1,5 @@
-FROM jenkins/jenkins:2.591@sha256:46336574d4d0fbced8679901cf47b1b15f6ca385188e0ec5717fb3b11c92ebee
+FROM jenkins/jenkins:2.580.2-lts-alpine@sha256:36ec665a8d5db42c9087d980b609a02c2a1f5d20c283b1c5e0eeda0b159edede
+
 
 LABEL org.opencontainers.image.title="Jenkins - Docker Security Pipeline"
 

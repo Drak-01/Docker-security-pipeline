@@ -3,7 +3,7 @@ name: docker-security-pipeline
 # ---------------------------------------------------------------------------
 # Socle de durcissement commun
 # ---------------------------------------------------------------------------
-x-hardened: &hardened
+x-hardened: &hardened  
   restart: unless-stopped
   init: true
   stop_grace_period: 30s
