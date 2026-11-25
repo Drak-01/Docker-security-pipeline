@@ -3,3 +3,4 @@ git
 sonar
 credentials-binding
 htmlpublisher
+pipeline-graph-view

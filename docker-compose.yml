@@ -260,13 +260,10 @@ services:
       pull: true
     profiles:
       - security-tools
-    # Pas de user: explicite : le volume trivy_cache est créé en root.
-    # Pour passer en non-root, initialiser le volume avec chown puis ajouter user: "65532:65532".
     environment:
       <<: *proxy-env
-    # Le token est lu dans le secret et exporté en variable : absent de la ligne de commande et de docker inspect
     entrypoint: ["/bin/sh", "-c"]
-        command:
+    command:
       - |
         set -eu
         (umask 077; mkdir -p /cache/tmp)
@@ -298,7 +295,7 @@ services:
       tools: {}
       proxy:
         ipv4_address: 172.31.251.20
-
+        
   zap:
     <<: *hardened
     restart: "no"
