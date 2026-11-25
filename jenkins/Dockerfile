@@ -4,20 +4,26 @@ LABEL org.opencontainers.image.title="Jenkins - Docker Security Pipeline"
 
 USER root
 
-# Trivy + Docker CLI pour Alpine
-RUN apk add --no-cache \
-    wget \
-    ca-certificates \
-    docker-cli \
-    trivy
+# Aligné sur la version de local/trivy:server
+ARG TRIVY_VERSION=0.76.2
 
-# Revenir à l'utilisateur Jenkins
+# Trivy en mode client uniquement (la base de vulnérabilités est sur trivy-server)
+RUN set -eux; \
+    apk add --no-cache ca-certificates; \
+    cd /tmp; \
+    f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"; \
+    base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"; \
+    curl -fsSLO "${base}/${f}"; \
+    curl -fsSLO "${base}/trivy_${TRIVY_VERSION}_checksums.txt"; \
+    grep " ${f}\$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -; \
+    tar -xzf "${f}" trivy; \
+    install -m 0755 trivy /usr/local/bin/trivy; \
+    rm -f /tmp/trivy*; \
+    trivy --version
+
 USER jenkins
 
-# Plugins nécessaires au pipeline
-RUN jenkins-plugin-cli --plugins \
-    workflow-aggregator \
-    git \
-    sonar \
-    credentials-binding \
-    htmlpublisher
+ENV TRIVY_CACHE_DIR=/tmp/trivy
+
+COPY --chown=jenkins:jenkins plugins.txt /usr/share/jenkins/ref/plugins.txt
+RUN jenkins-plugin-cli --plugin-file /usr/share/jenkins/ref/plugins.txt

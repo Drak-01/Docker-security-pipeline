@@ -1,0 +1,5 @@
+workflow-aggregator
+git
+sonar
+credentials-binding
+htmlpublisher
