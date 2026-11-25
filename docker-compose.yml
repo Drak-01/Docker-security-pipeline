@@ -266,8 +266,18 @@ services:
       <<: *proxy-env
     # Le token est lu dans le secret et exporté en variable : absent de la ligne de commande et de docker inspect
     entrypoint: ["/bin/sh", "-c"]
-    command:
-      - 'export TRIVY_TOKEN="$$(cat /run/secrets/trivy_token)"; exec trivy server --listen 0.0.0.0:4954 --cache-dir /cache'
+        command:
+      - |
+        set -eu
+        (umask 077; mkdir -p /cache/tmp)
+        chmod 0700 /cache/tmp
+        export TMPDIR=/cache/tmp
+
+        TRIVY_TOKEN="$$(cat /run/secrets/trivy_token)"
+        : "$${TRIVY_TOKEN:?Le secret trivy_token est vide}"
+        export TRIVY_TOKEN
+
+        exec trivy server --listen 0.0.0.0:4954 --cache-dir /cache
     secrets:
       - trivy_token
     read_only: true
