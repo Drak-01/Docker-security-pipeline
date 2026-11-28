@@ -23,4 +23,16 @@ secrets:
 
 '''
 
+- Test connexion jenkins - zap
+
+```bash
+docker compose exec jenkins curl -sS --noproxy zap http://zap:8090/JSON/core/view/version/
+```
+
+# Ajoute de secret dans le jenkins
+'''
+zap-api-key
+'''
+
+
 

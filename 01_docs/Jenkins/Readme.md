@@ -249,7 +249,12 @@ Important : Sélectionnez maintenant ce nouveau credential dans le menu déroula
 
 Sauvegardez la configuration globale de Jenkins.
 
+# Les sécrets a configurer
 
+- sonarqube : pour le token
+- sonarqube : webhooks
+- git : token accès
+- zap : key 
 
 ### Problèmes fréquents
 
