@@ -220,5 +220,10 @@ docker compose --profile security-tools up -d zap
 mkdir -p secrets && chmod 700 secrets
 openssl rand -base64 32 | tr -d '\n' > secrets/sonar_db_password
 openssl rand -base64 32 | tr -d '\n' > secrets/trivy_token
+openssl rand -base64 32 | tr -d '\n' > secrets/dojo_admin_password
+openssl rand -base64 32 | tr -d '\n' > secrets/dojo_aes_key
+openssl rand -base64 32 | tr -d '\n' > secrets/dojo_db_password
+openssl rand -base64 32 | tr -d '\n' > secrets/dojo_secret_key
+
 chmod 444 secrets/*          # lisibles par les uid non-root, le dossier reste en 700
 echo "secrets/" >> .gitignore
