@@ -24,8 +24,30 @@ x-proxy-env: &proxy-env
   HTTPS_PROXY: http://egress-proxy:3128
   http_proxy: http://egress-proxy:3128
   https_proxy: http://egress-proxy:3128
-  NO_PROXY: localhost,127.0.0.1,egress-proxy,nginx-pipeline,jenkins,sonarqube,sonarqube-db,trivy-server
-  no_proxy: localhost,127.0.0.1,egress-proxy,nginx-pipeline,jenkins,sonarqube,sonarqube-db,trivy-server
+  NO_PROXY: localhost,127.0.0.1,egress-proxy,nginx-pipeline,jenkins,sonarqube,sonarqube-db,trivy-server,zap,target-app,dojo-nginx
+  no_proxy: localhost,127.0.0.1,egress-proxy,nginx-pipeline,jenkins,sonarqube,sonarqube-db,trivy-server,zap,target-app,dojo-nginx
+
+# DefectDojo : base commune des conteneurs Django (uwsgi, celery, initializer)
+x-dojo-django: &dojo-django
+  image: defectdojo/defectdojo-django:${DOJO_VERSION:?Définir DOJO_VERSION dans .env}
+  secrets:
+    - dojo_db_password
+    - dojo_secret_key
+    - dojo_aes_key
+  environment:
+    DD_DEBUG: "False"
+    DD_ALLOWED_HOSTS: "${DOJO_HOST:-dojo.hakilox.com},dojo-nginx,localhost,127.0.0.1"
+    DD_CSRF_TRUSTED_ORIGINS: "https://${DOJO_HOST:-dojo.hakilox.com}"
+    DD_CELERY_BROKER_URL: redis://dojo-valkey:6379/0
+    DD_ADMIN_USER: admin
+    DD_ADMIN_MAIL: "${DOJO_ADMIN_MAIL:-admin@localhost}"
+    DD_ADMIN_FIRST_NAME: Admin
+    DD_ADMIN_LAST_NAME: Dojo
+  volumes:
+    - ./dojo/load-secrets.sh:/load-secrets.sh:ro
+    - dojo_media:/app/media
+  tmpfs:
+    - /tmp:size=128m
 
 # ---------------------------------------------------------------------------
 # Secrets : fichiers hors git (voir commandes de création dans la réponse)
@@ -35,6 +57,16 @@ secrets:
     file: ./secrets/sonar_db_password
   trivy_token:
     file: ./secrets/trivy_token
+  zap_api_key:
+    file: ./secrets/zap_api_key
+  dojo_db_password:
+    file: ./secrets/dojo_db_password
+  dojo_secret_key:
+    file: ./secrets/dojo_secret_key
+  dojo_aes_key:
+    file: ./secrets/dojo_aes_key
+  dojo_admin_password:
+    file: ./secrets/dojo_admin_password
 
 services:
   # ------------------------------------------------------------------ Jenkins
@@ -73,8 +105,11 @@ services:
     networks:
       ci: {}
       tools: {}
+      dd_front: {}
       proxy:
         ipv4_address: 172.31.251.10
+      scan:
+        ipv4_address: 172.31.252.10
 
   # -------------------------------------------------------------------- nginx
   nginx-pipeline:
@@ -115,6 +150,7 @@ services:
     networks:
       edge: {}
       ci: {}
+      dd_front: {}
 
   # ---------------------------------------------------------------- SonarQube
   sonarqube:
@@ -213,7 +249,7 @@ services:
       retries: 10
       start_period: 20s
     stop_grace_period: 60s
-    networks: [db]
+    networks: [db, dd_back]   # dd_back : accès de DefectDojo à sa propre base (voir REVOKE dans la réponse)
 
   # -------------------------------------------------------------- Squid (egress)
   egress-proxy:
@@ -246,6 +282,126 @@ services:
       proxy:
         ipv4_address: 172.31.251.2
       egress: {}
+
+  # ------------------------------------------------------------- DefectDojo
+  # Accès web : via nginx-pipeline (port 80, Host dojo.hakilox.com), comme Jenkins.
+  # dojo-nginx ne publie aucun port : il sert les fichiers statiques et relaie vers uwsgi.
+  # Base : rôle et base "defectdojo" dans sonarqube-db (créés à la main, voir la réponse).
+  # Toujours actif (pas de profil). Aucun accès Internet : réseaux dd_front et dd_back internes.
+
+  # Broker Celery uniquement : pas de persistance (les tâches en file sont perdues au redémarrage)
+  dojo-valkey:
+    <<: *hardened
+    image: valkey/valkey:8-alpine
+    user: "999:999"
+    read_only: true
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    tmpfs:
+      - /data:size=64m,uid=999,gid=999
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [dd_back]
+
+  # Migrations + création du compte admin : s'exécute puis s'arrête
+  dojo-initializer:
+    <<: [*hardened, *dojo-django]
+    restart: "no"
+    secrets:
+      - dojo_db_password
+      - dojo_secret_key
+      - dojo_aes_key
+      - dojo_admin_password
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '. /load-secrets.sh && exec /wait-for-it.sh sonarqube-db:5432 -t 120 -- /entrypoint-initializer.sh'
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+    networks: [dd_back]
+
+  dojo-uwsgi:
+    <<: [*hardened, *dojo-django]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '. /load-secrets.sh && exec /wait-for-it.sh sonarqube-db:5432 -t 120 -- /entrypoint-uwsgi.sh'
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    cpus: 2
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+      dojo-valkey:
+        condition: service_healthy
+      dojo-initializer:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    networks:
+      dd_front:
+        aliases:
+          - uwsgi        # le nginx de DefectDojo cherche l'hôte "uwsgi"
+      dd_back: {}
+
+  dojo-celerybeat:
+    <<: [*hardened, *dojo-django]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '. /load-secrets.sh && exec /wait-for-it.sh sonarqube-db:5432 -t 120 -- /entrypoint-celery-beat.sh'
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 0.5
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+      dojo-valkey:
+        condition: service_healthy
+      dojo-initializer:
+        condition: service_completed_successfully
+    networks: [dd_back]
+
+  dojo-celeryworker:
+    <<: [*hardened, *dojo-django]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '. /load-secrets.sh && exec /wait-for-it.sh sonarqube-db:5432 -t 120 -- /entrypoint-celery-worker.sh'
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+      dojo-valkey:
+        condition: service_healthy
+      dojo-initializer:
+        condition: service_completed_successfully
+    networks: [dd_back]
+
+  dojo-nginx:
+    <<: *hardened
+    image: defectdojo/defectdojo-nginx:${DOJO_VERSION:?Définir DOJO_VERSION dans .env}
+    environment:
+      NGINX_METRICS_ENABLED: "false"
+    volumes:
+      - dojo_media:/usr/share/nginx/html/media:ro
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    depends_on:
+      dojo-uwsgi:
+        condition: service_started
+    networks: [dd_front]
 
   # ---- Outils à la demande (profile security-tools) ----
 
@@ -305,23 +461,35 @@ services:
       context: ./owasp-zap
       dockerfile: Dockerfile
       pull: true
-    profiles:
-      - security-tools
+    profiles: [security-tools]
     user: "1000:1000"
-    # Pas de read_only : ZAP écrit dans ~/.ZAP (add-ons, sessions) ; un tmpfs masquerait les add-ons de l'image.
+    tmpfs:
+      - /tmp:size=64m,uid=1000,gid=1000
+    secrets: [zap_api_key]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        umask 077
+
+        api_key="$$(cat /run/secrets/zap_api_key)"
+        : "$${api_key:?Le secret zap_api_key est vide}"
+
+        {
+          printf 'api.key=%s\n' "$$api_key"
+          printf '%s\n' \
+            'api.addrs.addr.name=^(zap|172[.]31[.]252[.]10)$$' \
+            'api.addrs.addr.regex=true'
+        } > /tmp/zap.properties
+
+        exec zap.sh -daemon -silent -host 0.0.0.0 -port 8090 \
+          -configfile /tmp/zap.properties
     mem_limit: 2g
     memswap_limit: 2g
     cpus: 2
     pids_limit: 1024
-    # ./zap-reports doit être inscriptible par l'uid 1000 (chown 1000:1000 zap-reports)
-    volumes:
-      - ./zap-reports:/zap/wrk:rw
-    entrypoint: ["zap.sh"]
-    # Les add-ons doivent être intégrés à l'image (réseau `scan` interne, pas d'Internet).
-    # Surcharger la commande au lancement, par exemple : -cmd -quickurl http://cible:8080 ...
-    command: ["-cmd", "-version"]
-    # Pour scanner une cible : la connecter à ce réseau (network `scan`)
-    networks: [scan]
+    networks:
+      scan: {}
 
   hadolint:
     <<: *hardened
@@ -378,6 +546,7 @@ volumes:
   sonarqube_logs:
   sonarqube_db:
   trivy_cache:
+  dojo_media:
 
 # ---------------------------------------------------------------------------
 # Réseaux segmentés par besoin réel
@@ -412,7 +581,18 @@ networks:
   egress:                     # sortie Internet, Squid uniquement
     name: docker-security-pipeline_egress
     driver: bridge
-  scan:
+  scan:                       # jenkins <-> zap <-> application cible
     name: docker-security-pipeline_scan
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.252.0/24
+  dd_front:                   # nginx-pipeline, dojo-nginx, dojo-uwsgi, et Jenkins (API d'import)
+    name: docker-security-pipeline_dd_front
+    driver: bridge
+    internal: true
+  dd_back:                    # uwsgi, celery, valkey, et sonarqube-db (jamais joignable par Jenkins)
+    name: docker-security-pipeline_dd_back
     driver: bridge
     internal: true

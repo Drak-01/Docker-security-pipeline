@@ -9,7 +9,7 @@ ARG TRIVY_VERSION=0.76.2
 
 # Trivy en mode client uniquement (la base de vulnérabilités est sur trivy-server)
 RUN set -eux; \
-    apk add --no-cache ca-certificates libstdc++ libgcc; \
+    apk add --no-cache ca-certificates libstdc++ libgcc jp; \
     cd /tmp; \
     f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"; \
     base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"; \
