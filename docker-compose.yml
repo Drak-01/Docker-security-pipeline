@@ -167,8 +167,8 @@ services:
       - /tmp:size=512m,uid=1000,gid=1000
       - /opt/sonarqube/temp:size=1g,uid=1000,gid=1000   # Elasticsearch et le serveur y écrivent
     pids_limit: 4096
-    mem_limit: 4g
-    memswap_limit: 4g
+    mem_limit: 3g
+    memswap_limit: 3g
     cpus: 2
     ulimits:
       nofile:
@@ -183,9 +183,9 @@ services:
       SONAR_JDBC_URL: jdbc:postgresql://sonarqube-db:5432/sonarqube
       SONAR_JDBC_USERNAME: sonar
       # Mot de passe lu depuis le secret par l'entrypoint ci-dessous (jamais dans docker inspect)
-      SONAR_WEB_JAVAOPTS: "-Xmx1g -Xms512m"
-      SONAR_CE_JAVAOPTS: "-Xmx1g -Xms512m"
-      SONAR_SEARCH_JAVAOPTS: "-Xmx1g -Xms1g"
+      SONAR_WEB_JAVAOPTS: "-Xmx512m -Xms512m"
+      SONAR_CE_JAVAOPTS: "-Xmx512m -Xms512m"
+      SONAR_SEARCH_JAVAOPTS: "-Xmx512m -Xms1g"
     # SonarQube ne supporte pas *_FILE : wrapper qui exporte la variable puis lance l'entrypoint officiel
     # (adapter le chemin si ton Dockerfile modifie l'ENTRYPOINT)
       SONAR_WEB_JAVAADDITIONALOPTS: >-
