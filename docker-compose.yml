@@ -478,7 +478,7 @@ services:
         {
           printf 'api.key=%s\n' "$$api_key"
                     printf '%s\n' \
-            'api.addrs.addr.name=^172[.]31[.]252[.]10$$' \
+            'api.addrs.addr.name=^(zap|172[.]31[.]252[.](2|10))$$' \
             'api.addrs.addr.regex=true' \
             'network.connection.httpProxy.enabled=true' \
             'network.connection.httpProxy.host=egress-proxy' \
