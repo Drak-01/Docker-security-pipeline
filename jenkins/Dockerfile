@@ -7,10 +7,14 @@ USER root
 # Aligné sur la version de local/trivy:server
 ARG TRIVY_VERSION=0.76.2
 
+# pipefail : une erreur dans le grep ne doit pas masquer l'échec de la vérification (DL4006)
+SHELL ["/bin/ash", "-o", "pipefail", "-c"]
+
 # Trivy en mode client uniquement (la base de vulnérabilités est sur trivy-server)
+WORKDIR /tmp
+# hadolint ignore=DL3018
 RUN set -eux; \
     apk add --no-cache ca-certificates libstdc++ libgcc jq; \
-    cd /tmp; \
     f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"; \
     base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"; \
     curl -fsSLO "${base}/${f}"; \
@@ -20,10 +24,17 @@ RUN set -eux; \
     install -m 0755 trivy /usr/local/bin/trivy; \
     rm -f /tmp/trivy*; \
     trivy --version
+WORKDIR /
 
-USER jenkins
+# Hadolint et Cosign : binaires copiés depuis des images épinglées par digest
+COPY --from=hadolint/hadolint:v2.15.1-alpine@sha256:a1d49ae1a4e83c1dbad26b8c1ad7588c8bd1e04f4866b34ad3cac50335198552 \
+     /bin/hadolint /usr/local/bin/hadolint
+COPY --from=ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d \
+     /ko-app/cosign /usr/local/bin/cosign
+
+USER 1000:1000
 
 ENV TRIVY_CACHE_DIR=/tmp/trivy
 
-COPY --chown=jenkins:jenkins plugins.txt /usr/share/jenkins/ref/plugins.txt
+COPY --chown=1000:1000 plugins.txt /usr/share/jenkins/ref/plugins.txt
 RUN jenkins-plugin-cli --plugin-file /usr/share/jenkins/ref/plugins.txt
