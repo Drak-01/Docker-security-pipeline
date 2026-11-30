@@ -185,7 +185,7 @@ services:
       # Mot de passe lu depuis le secret par l'entrypoint ci-dessous (jamais dans docker inspect)
       SONAR_WEB_JAVAOPTS: "-Xmx512m -Xms512m"
       SONAR_CE_JAVAOPTS: "-Xmx512m -Xms512m"
-      SONAR_SEARCH_JAVAOPTS: "-Xmx512m -Xms1g"
+      SONAR_SEARCH_JAVAOPTS: "-Xmx512m -Xms512"
     # SonarQube ne supporte pas *_FILE : wrapper qui exporte la variable puis lance l'entrypoint officiel
     # (adapter le chemin si ton Dockerfile modifie l'ENTRYPOINT)
       SONAR_WEB_JAVAADDITIONALOPTS: >-
@@ -405,52 +405,6 @@ services:
 
   # ---- Outils à la demande (profile security-tools) ----
 
-  trivy-server:
-    <<: *hardened
-    restart: "no"
-    image: local/trivy:server
-    pull_policy: build
-    build:
-      context: ./trivy
-      dockerfile: Dockerfile
-      pull: true
-    profiles:
-      - security-tools
-    environment:
-      <<: *proxy-env
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        set -eu
-        (umask 077; mkdir -p /cache/tmp)
-        chmod 0700 /cache/tmp
-        export TMPDIR=/cache/tmp
-
-        TRIVY_TOKEN="$$(cat /run/secrets/trivy_token)"
-        : "$${TRIVY_TOKEN:?Le secret trivy_token est vide}"
-        export TRIVY_TOKEN
-
-        exec trivy server --listen 0.0.0.0:4954 --cache-dir /cache
-    secrets:
-      - trivy_token
-    read_only: true
-    tmpfs:
-      - /tmp:size=1g
-    mem_limit: 1g
-    memswap_limit: 1g
-    cpus: 1
-    volumes:
-      - trivy_cache:/cache
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://localhost:4954/healthz || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
-    networks:
-      tools: {}
-      proxy:
-        ipv4_address: 172.31.251.20
         
   zap:
     <<: *hardened
@@ -495,54 +449,6 @@ services:
         ipv4_address: 172.31.252.2
       proxy:
         ipv4_address: 172.31.251.40
-
-  hadolint:
-    <<: *hardened
-    restart: "no"
-    image: local/hadolint:2.12.0     # aligner le tag sur la version installée dans le Dockerfile
-    pull_policy: build
-    build:
-      context: ./hadolint
-      dockerfile: Dockerfile
-      pull: true
-    profiles:
-      - security-tools
-    user: "65532:65532"
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m
-    network_mode: none
-    # Usage : docker compose run --rm -T hadolint hadolint - < Dockerfile
-    stdin_open: true
-    mem_limit: 512m
-    memswap_limit: 512m
-    cpus: 1
-
-  cosign:
-    <<: *hardened
-    restart: "no"
-    image: local/cosign:2.5.0        # aligner le tag sur la version installée dans le Dockerfile
-    pull_policy: build
-    build:
-      context: ./cosign              # dossier renommé (était ./cosing)
-      dockerfile: Dockerfile
-      pull: true
-    profiles:
-      - security-tools
-    user: "65532:65532"
-    read_only: true
-    tmpfs:
-      - /tmp:size=32m,uid=65532,gid=65532
-    environment:
-      <<: *proxy-env
-      HOME: /tmp                      # cache TUF/sigstore dans le tmpfs
-    mem_limit: 512m
-    memswap_limit: 512m
-    cpus: 1
-    # Sortie uniquement via egress-proxy (sigstore + registry dans la liste blanche Squid)
-    networks:
-      proxy:
-        ipv4_address: 172.31.251.30
 
 volumes:
   jenkins_home:

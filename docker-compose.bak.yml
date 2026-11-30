@@ -1,0 +1,603 @@
+name: docker-security-pipeline
+
+# ---------------------------------------------------------------------------
+# Socle de durcissement commun
+# ---------------------------------------------------------------------------
+x-hardened: &hardened  
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 30s
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  pids_limit: 512            # surchargé pour Jenkins et SonarQube
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+# Proxy d'egress (majuscules ET minuscules : beaucoup d'outils ne lisent que les minuscules)
+x-proxy-env: &proxy-env
+  HTTP_PROXY: http://egress-proxy:3128
+  HTTPS_PROXY: http://egress-proxy:3128
+  http_proxy: http://egress-proxy:3128
+  https_proxy: http://egress-proxy:3128
+  NO_PROXY: localhost,127.0.0.1,egress-proxy,nginx-pipeline,jenkins,sonarqube,sonarqube-db,trivy-server,zap,target-app,dojo-nginx
+  no_proxy: localhost,127.0.0.1,egress-proxy,nginx-pipeline,jenkins,sonarqube,sonarqube-db,trivy-server,zap,target-app,dojo-nginx
+
+# DefectDojo : base commune des conteneurs Django (uwsgi, celery, initializer)
+x-dojo-django: &dojo-django
+  image: defectdojo/defectdojo-django:${DOJO_VERSION:?Définir DOJO_VERSION dans .env}
+  secrets:
+    - dojo_db_password
+    - dojo_secret_key
+    - dojo_aes_key
+  environment:
+    DD_DEBUG: "False"
+    DD_ALLOWED_HOSTS: "${DOJO_HOST:-dojo.hakilox.com},dojo-nginx,localhost,127.0.0.1"
+    DD_CSRF_TRUSTED_ORIGINS: "https://${DOJO_HOST:-dojo.hakilox.com}"
+    DD_CELERY_BROKER_URL: redis://dojo-valkey:6379/0
+    DD_ADMIN_USER: admin
+    DD_ADMIN_MAIL: "${DOJO_ADMIN_MAIL:-admin@localhost}"
+    DD_ADMIN_FIRST_NAME: Admin
+    DD_ADMIN_LAST_NAME: Dojo
+  volumes:
+    - ./dojo/load-secrets.sh:/load-secrets.sh:ro
+    - dojo_media:/app/media
+  tmpfs:
+    - /tmp:size=128m
+
+# ---------------------------------------------------------------------------
+# Secrets : fichiers hors git (voir commandes de création dans la réponse)
+# ---------------------------------------------------------------------------
+secrets:
+  sonar_db_password:
+    file: ./secrets/sonar_db_password
+  trivy_token:
+    file: ./secrets/trivy_token
+  zap_api_key:
+    file: ./secrets/zap_api_key
+  dojo_db_password:
+    file: ./secrets/dojo_db_password
+  dojo_secret_key:
+    file: ./secrets/dojo_secret_key
+  dojo_aes_key:
+    file: ./secrets/dojo_aes_key
+  dojo_admin_password:
+    file: ./secrets/dojo_admin_password
+
+services:
+  # ------------------------------------------------------------------ Jenkins
+  jenkins:
+    <<: *hardened
+    image: local/jenkins:lts-jdk21
+    pull_policy: build
+    build:
+      context: ./jenkins
+      dockerfile: Dockerfile
+      pull: true
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=1536m,uid=1000,gid=1000,exec
+    pids_limit: 2048
+    mem_limit: 3g
+    memswap_limit: 3g
+    cpus: 2
+    environment:
+      <<: *proxy-env
+      JAVA_OPTS: >-
+        -XX:MaxRAMPercentage=70.0
+        -Dhttp.proxyHost=egress-proxy -Dhttp.proxyPort=3128
+        -Dhttps.proxyHost=egress-proxy -Dhttps.proxyPort=3128
+        -Dhttp.nonProxyHosts=sonarqube|trivy-server|nginx-pipeline|localhost
+    volumes:
+      - jenkins_home:/var/jenkins_home
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/login >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    stop_grace_period: 60s
+    networks:
+      ci: {}
+      tools: {}
+      dd_front: {}
+      proxy:
+        ipv4_address: 172.31.251.10
+      scan:
+        ipv4_address: 172.31.252.10
+
+  # -------------------------------------------------------------------- nginx
+  nginx-pipeline:
+    <<: *hardened
+    pull_policy: build
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+      pull: true
+    # nginx démarre en root puis change d'utilisateur : il lui faut ces 4 capabilities.
+    # Pour les supprimer : image nginxinc/nginx-unprivileged (port interne 8080) + user: "101:101".
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - NET_BIND_SERVICE
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+      - /var/cache/nginx:size=64m
+      - /var/run:size=8m
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    depends_on:
+      jenkins:
+        condition: service_healthy
+      sonarqube:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${NGINX_HTTP_PORT:-8081}:80"
+      - "127.0.0.1:${SONAR_PROXY_PORT:-8082}:8082"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 80 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    networks:
+      edge: {}
+      ci: {}
+      dd_front: {}
+
+  # ---------------------------------------------------------------- SonarQube
+  sonarqube:
+    <<: *hardened
+    image: local/sonarqube:community
+    pull_policy: build
+    build:
+      context: ./sonarqube
+      dockerfile: Dockerfile
+      pull: true
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,uid=1000,gid=1000
+      - /opt/sonarqube/temp:size=1g,uid=1000,gid=1000   # Elasticsearch et le serveur y écrivent
+    pids_limit: 4096
+    mem_limit: 3g
+    memswap_limit: 3g
+    cpus: 2
+    ulimits:
+      nofile:
+        soft: 131072
+        hard: 131072
+      nproc: 8192
+    # Prérequis hôte (non réglable dans le conteneur) : sysctl -w vm.max_map_count=262144
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://sonarqube-db:5432/sonarqube
+      SONAR_JDBC_USERNAME: sonar
+      # Mot de passe lu depuis le secret par l'entrypoint ci-dessous (jamais dans docker inspect)
+      SONAR_WEB_JAVAOPTS: "-Xmx512m -Xms512m"
+      SONAR_CE_JAVAOPTS: "-Xmx512m -Xms512m"
+      SONAR_SEARCH_JAVAOPTS: "-Xmx512m -Xms1g"
+    # SonarQube ne supporte pas *_FILE : wrapper qui exporte la variable puis lance l'entrypoint officiel
+    # (adapter le chemin si ton Dockerfile modifie l'ENTRYPOINT)
+      SONAR_WEB_JAVAADDITIONALOPTS: >-
+        -Dhttp.proxyHost=egress-proxy -Dhttp.proxyPort=3128
+        -Dhttps.proxyHost=egress-proxy -Dhttps.proxyPort=3128
+        -Dhttp.nonProxyHosts=localhost|127.0.0.1|sonarqube
+      SONAR_CE_JAVAADDITIONALOPTS: >-
+        -Dhttp.proxyHost=egress-proxy -Dhttp.proxyPort=3128
+        -Dhttps.proxyHost=egress-proxy -Dhttps.proxyPort=3128
+        -Dhttp.nonProxyHosts=localhost|127.0.0.1|sonarqube
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'SONAR_JDBC_PASSWORD="$$(cat /run/secrets/sonar_db_password)"; export SONAR_JDBC_PASSWORD; exec /opt/sonarqube/docker/entrypoint.sh'
+    secrets:
+      - sonar_db_password
+    # Port 9000 non publié : accès via nginx (8082) et Jenkins par le réseau interne
+    volumes:
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_extensions:/opt/sonarqube/extensions
+      - sonarqube_logs:/opt/sonarqube/logs
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/api/system/status | grep -q '\"status\":\"UP\"'"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+    stop_grace_period: 60s
+    networks:
+      ci: {}
+      db: {}
+      proxy:
+        ipv4_address: 172.31.251.50
+
+  # ----------------------------------------------------------------- Postgres
+  sonarqube-db:
+    <<: *hardened
+    image: postgres:17-alpine3.24@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
+    # Lancé directement en postgres (uid 70 sur alpine) : plus aucune capability nécessaire.
+    # Volume existant créé par l'ancienne version : il appartient déjà à postgres (chown par l'entrypoint).
+    user: "70:70"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,uid=70,gid=70
+      - /run/postgresql:size=8m,uid=70,gid=70
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    environment:
+      POSTGRES_DB: sonarqube
+      POSTGRES_USER: sonar
+      POSTGRES_PASSWORD_FILE: /run/secrets/sonar_db_password
+    secrets:
+      - sonar_db_password
+    volumes:
+      - sonarqube_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sonar -d sonarqube"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    stop_grace_period: 60s
+    networks: [db, dd_back]   # dd_back : accès de DefectDojo à sa propre base (voir REVOKE dans la réponse)
+
+  # -------------------------------------------------------------- Squid (egress)
+  egress-proxy:
+    <<: *hardened
+    image: local/squid:7.2
+    pull_policy: build
+    build:
+      context: ./squid
+      dockerfile: Dockerfile
+      pull: true
+    user: "584792:584792"      # uid lu sur l'image, à valider avec validate-hardening.sh
+    # read_only: true elle ecrit dans le /var/lib/pebble
+    # Pas de cache (cache deny all) : /var/spool/squid supprimé
+    tmpfs:
+      - /tmp:size=32m
+      - /run:size=8m,uid=584792,gid=584792
+      - /var/log/squid:size=16m,uid=584792,gid=584792
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    # squid.conf est copié dans l'image par le Dockerfile (COPY squid.conf)
+    healthcheck:
+      test: ["CMD", "sh", "-c", "read p < /run/squid.pid && kill -0 \"$$p\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    stop_grace_period: 10s
+    networks:
+      proxy:
+        ipv4_address: 172.31.251.2
+      egress: {}
+
+  # ------------------------------------------------------------- DefectDojo
+  # Accès web : via nginx-pipeline (port 80, Host dojo.hakilox.com), comme Jenkins.
+  # dojo-nginx ne publie aucun port : il sert les fichiers statiques et relaie vers uwsgi.
+  # Base : rôle et base "defectdojo" dans sonarqube-db (créés à la main, voir la réponse).
+  # Toujours actif (pas de profil). Aucun accès Internet : réseaux dd_front et dd_back internes.
+
+  # Broker Celery uniquement : pas de persistance (les tâches en file sont perdues au redémarrage)
+  dojo-valkey:
+    <<: *hardened
+    image: valkey/valkey:8-alpine
+    user: "999:999"
+    read_only: true
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    tmpfs:
+      - /data:size=64m,uid=999,gid=999
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [dd_back]
+
+  # Migrations + création du compte admin : s'exécute puis s'arrête
+  dojo-initializer:
+    <<: [*hardened, *dojo-django]
+    restart: "no"
+    secrets:
+      - dojo_db_password
+      - dojo_secret_key
+      - dojo_aes_key
+      - dojo_admin_password
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '. /load-secrets.sh && exec /wait-for-it.sh sonarqube-db:5432 -t 120 -- /entrypoint-initializer.sh'
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+    networks: [dd_back]
+
+  dojo-uwsgi:
+    <<: [*hardened, *dojo-django]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '. /load-secrets.sh && exec /wait-for-it.sh sonarqube-db:5432 -t 120 -- /entrypoint-uwsgi.sh'
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    cpus: 2
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+      dojo-valkey:
+        condition: service_healthy
+      dojo-initializer:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    networks:
+      dd_front:
+        aliases:
+          - uwsgi        # le nginx de DefectDojo cherche l'hôte "uwsgi"
+      dd_back: {}
+
+  dojo-celerybeat:
+    <<: [*hardened, *dojo-django]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '. /load-secrets.sh && exec /wait-for-it.sh sonarqube-db:5432 -t 120 -- /entrypoint-celery-beat.sh'
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 0.5
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+      dojo-valkey:
+        condition: service_healthy
+      dojo-initializer:
+        condition: service_completed_successfully
+    networks: [dd_back]
+
+  dojo-celeryworker:
+    <<: [*hardened, *dojo-django]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '. /load-secrets.sh && exec /wait-for-it.sh sonarqube-db:5432 -t 120 -- /entrypoint-celery-worker.sh'
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+      dojo-valkey:
+        condition: service_healthy
+      dojo-initializer:
+        condition: service_completed_successfully
+    networks: [dd_back]
+
+  dojo-nginx:
+    <<: *hardened
+    image: defectdojo/defectdojo-nginx:${DOJO_VERSION:?Définir DOJO_VERSION dans .env}
+    environment:
+      NGINX_METRICS_ENABLED: "false"
+    volumes:
+      - dojo_media:/usr/share/nginx/html/media:ro
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    depends_on:
+      dojo-uwsgi:
+        condition: service_started
+    networks: [dd_front]
+
+  # ---- Outils à la demande (profile security-tools) ----
+
+  trivy-server:
+    <<: *hardened
+    restart: "no"
+    image: local/trivy:server
+    pull_policy: build
+    build:
+      context: ./trivy
+      dockerfile: Dockerfile
+      pull: true
+    profiles:
+      - security-tools
+    environment:
+      <<: *proxy-env
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        (umask 077; mkdir -p /cache/tmp)
+        chmod 0700 /cache/tmp
+        export TMPDIR=/cache/tmp
+
+        TRIVY_TOKEN="$$(cat /run/secrets/trivy_token)"
+        : "$${TRIVY_TOKEN:?Le secret trivy_token est vide}"
+        export TRIVY_TOKEN
+
+        exec trivy server --listen 0.0.0.0:4954 --cache-dir /cache
+    secrets:
+      - trivy_token
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    volumes:
+      - trivy_cache:/cache
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:4954/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      tools: {}
+      proxy:
+        ipv4_address: 172.31.251.20
+        
+  zap:
+    <<: *hardened
+    restart: "no"
+    image: local/owasp-zap:stable
+    pull_policy: build
+    build:
+      context: ./owasp-zap
+      dockerfile: Dockerfile
+      pull: true
+    profiles: [security-tools]
+    user: "1000:1000"
+    tmpfs:
+      - /tmp:size=64m,uid=1000,gid=1000
+    secrets: [zap_api_key]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        umask 077
+
+        api_key="$$(cat /run/secrets/zap_api_key)"
+        : "$${api_key:?Le secret zap_api_key est vide}"
+
+        {
+          printf 'api.key=%s\n' "$$api_key"
+                    printf '%s\n' \
+            'api.addrs.addr.name=^(zap|172[.]31[.]252[.](2|10))$$' \
+            'api.addrs.addr.regex=true' \
+            'network.connection.httpProxy.enabled=true' \
+            'network.connection.httpProxy.host=egress-proxy' \
+            'network.connection.httpProxy.port=3128'
+        } > /tmp/zap.properties
+        exec zap.sh -daemon -silent -host 0.0.0.0 -port 8090 \
+          -Xmx768m -configfile /tmp/zap.properties
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    pids_limit: 1024
+    networks:
+      scan:
+        ipv4_address: 172.31.252.2
+      proxy:
+        ipv4_address: 172.31.251.40
+
+  hadolint:
+    <<: *hardened
+    restart: "no"
+    image: local/hadolint:2.12.0     # aligner le tag sur la version installée dans le Dockerfile
+    pull_policy: build
+    build:
+      context: ./hadolint
+      dockerfile: Dockerfile
+      pull: true
+    profiles:
+      - security-tools
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    network_mode: none
+    # Usage : docker compose run --rm -T hadolint hadolint - < Dockerfile
+    stdin_open: true
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+
+  cosign:
+    <<: *hardened
+    restart: "no"
+    image: local/cosign:2.5.0        # aligner le tag sur la version installée dans le Dockerfile
+    pull_policy: build
+    build:
+      context: ./cosign              # dossier renommé (était ./cosing)
+      dockerfile: Dockerfile
+      pull: true
+    profiles:
+      - security-tools
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,uid=65532,gid=65532
+    environment:
+      <<: *proxy-env
+      HOME: /tmp                      # cache TUF/sigstore dans le tmpfs
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    # Sortie uniquement via egress-proxy (sigstore + registry dans la liste blanche Squid)
+    networks:
+      proxy:
+        ipv4_address: 172.31.251.30
+
+volumes:
+  jenkins_home:
+  sonarqube_data:
+  sonarqube_extensions:
+  sonarqube_logs:
+  sonarqube_db:
+  trivy_cache:
+  dojo_media:
+
+# ---------------------------------------------------------------------------
+# Réseaux segmentés par besoin réel
+# ---------------------------------------------------------------------------
+networks:
+  edge:                       # nginx <-> hôte (seul réseau non interne avec egress)
+    name: docker-security-pipeline_edge
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+  ci:                         # nginx, jenkins, sonarqube
+    name: docker-security-pipeline_ci
+    driver: bridge
+    internal: true
+  tools:                      # jenkins <-> trivy-server
+    name: docker-security-pipeline_tools
+    driver: bridge
+    internal: true
+  proxy:                      # clients autorisés à parler à Squid (IP fixes)
+    name: docker-security-pipeline_proxy
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.251.0/24
+          ip_range: 172.31.251.128/25   # IP dynamiques : .128 à .255 (IP fixes : .2 à .127)
+  db:
+    name: docker-security-pipeline_db
+    driver: bridge
+    internal: true
+  egress:                     # sortie Internet, Squid uniquement
+    name: docker-security-pipeline_egress
+    driver: bridge
+  scan:                       # jenkins <-> zap <-> application cible
+    name: docker-security-pipeline_scan
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.252.0/24
+  dd_front:                   # nginx-pipeline, dojo-nginx, dojo-uwsgi, et Jenkins (API d'import)
+    name: docker-security-pipeline_dd_front
+    driver: bridge
+    internal: true
+  dd_back:                    # uwsgi, celery, valkey, et sonarqube-db (jamais joignable par Jenkins)
+    name: docker-security-pipeline_dd_back
+    driver: bridge
+    internal: true
