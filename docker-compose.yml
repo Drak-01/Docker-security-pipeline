@@ -217,6 +217,7 @@ services:
     networks:
       ci: {}
       db: {}
+      dd_back: {}
       proxy:
         ipv4_address: 172.31.251.50
 

@@ -227,3 +227,13 @@ openssl rand -base64 32 | tr -d '\n' > secrets/dojo_secret_key
 
 chmod 444 secrets/*          # lisibles par les uid non-root, le dossier reste en 700
 echo "secrets/" >> .gitignore
+
+# Ajouter secrets ; 
+
+docker compose exec sonarqube-db sh -c '
+PW="$(cat /run/secrets/dojo_db_password)"
+psql -U sonar -d sonarqube <<SQL
+CREATE ROLE defectdojo LOGIN PASSWORD '"'"'$PW'"'"';
+CREATE DATABASE defectdojo OWNER defectdojo;
+SQL'
+
