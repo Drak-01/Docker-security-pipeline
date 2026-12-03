@@ -1,5 +1,7 @@
 # Architecture
 
+La [cartographie réseau](reseau.md) détaille les frontières, les ACL et la matrice des communications. La [cartographie du moteur de détection](detection.md) décrit les conditions par étape, les rapports et la centralisation DefectDojo.
+
 ## Services, réseaux et flux applicatifs configurés
 
 ```mermaid

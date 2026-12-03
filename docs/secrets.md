@@ -21,7 +21,9 @@ Générer les fichiers nécessaires avec la [configuration initiale](installatio
 | Identifiant secret du tunnel Cloudflare et jeton Access, si utilisés | Authentifier le tunnel et les clients de service d’un déploiement externe | Générer via l’administration Cloudflare | Fichier de credentials du service `cloudflared` hors dépôt ou gestionnaire de secrets du client Access. |
 | `cosign.key`, phrase secrète et credentials du registre | Signer et publier les signatures OCI | Générer la clé avec `cosign generate-key-pair`, choisir une phrase secrète et créer un jeton de registre restreint | Clé et phrase dans un coffre ou les credentials du job de signature. Jeton dans le magasin d’identifiants du registre. La clé publique `cosign.pub` est distribuable. |
 
-## Audit et actions avant publication
+## Audit historique et actions avant publication
+
+Cette section conserve les résultats de la revue précédente. Les recommandations de rotation concernent les valeurs réellement utilisées.
 
 - La clé API ZAP a été suivie dans `secrets/zap_api_key` depuis `f31fef6`. Elle est retirée de l’arborescence de travail. Régénérer une clé par instance et remplacer toute copie dans Jenkins avant recréation du conteneur ZAP.
 - Plusieurs anciennes révisions suivent `.env`. Faire tourner tous les identifiants réellement utilisés qui y ont figuré, notamment les mots de passe PostgreSQL. Une modification du fichier local ne suffit pas pour un rôle PostgreSQL déjà créé. Modifier le rôle et coordonner le redémarrage des clients.

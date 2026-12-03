@@ -1,5 +1,9 @@
 # Installation locale
 
+Ce guide décrit les étapes d’une installation future. La présente qualification s’appuie sur les [fichiers et preuves existantes](etat-des-lieux.md). Pour le pipeline complet, voir la [personnalisation Jenkins](jenkins.md).
+
+Les noms sous `your-domain.example` sont fictifs. Dans les commandes et les URL, utilise les noms d’hôte définis dans `nginx/conf.d/default.conf` pour ton instance.
+
 ## Prérequis
 
 Utiliser un hôte Linux x86-64, Docker Engine avec accès à son démon, le plugin Docker Compose v2 ou compatible, OpenSSL et curl. Jenkins télécharge actuellement le binaire Linux x86-64 de Trivy. Prévoir au moins 8 Gio de mémoire disponible pour le socle et davantage avec DefectDojo et ZAP. La configuration a été rendue avec Compose v5.8.0. Les références d’images sont Jenkins 2.580.2 LTS, SonarQube Community 26.10.0.133078, PostgreSQL 17, Squid 7.2 et DefectDojo 3.5.102-alpine. Nginx est épinglé par digest et ZAP utilise le tag flottant `stable`. Les plugins Jenkins sont déclarés sans versions dans `jenkins/plugins.txt`.
@@ -38,7 +42,7 @@ docker compose --profile security-tools config --quiet
 Pour accéder aux interfaces dans le navigateur, ajouter la ligne suivante au fichier `/etc/hosts` de la machine qui ouvre le navigateur. Si Docker tourne sur un hôte distant, établir un transfert de ports SSH vers sa boucle locale avant d’utiliser ces URL.
 
 ```text
-127.0.0.1 jenkins.hakilox.com sonar.hakilox.com dojo.hakilox.com
+127.0.0.1 jenkins.your-domain.example sonar.your-domain.example dojo.your-domain.example
 ```
 
 ## Démarrer le socle
@@ -47,16 +51,16 @@ Pour accéder aux interfaces dans le navigateur, ajouter la ligne suivante au fi
 docker compose up -d --build --wait --wait-timeout 600 egress-proxy nginx-pipeline
 docker compose ps -a
 curl -fsS http://127.0.0.1:8081/healthz
-curl -fsS -H 'Host: sonar.hakilox.com' http://127.0.0.1:8082/api/system/status
+curl -fsS -H 'Host: sonar.your-domain.example' http://127.0.0.1:8082/api/system/status
 ```
 
-Nginx entraîne le démarrage de Jenkins et de SonarQube, puis SonarQube dépend de PostgreSQL. Ouvrir Jenkins sur `http://jenkins.hakilox.com:8081` et déverrouiller l’assistant avec le mot de passe initial lu localement avec la commande suivante. Créer un compte administrateur et configurer l’URL Jenkins sur cette même adresse.
+Nginx entraîne le démarrage de Jenkins et de SonarQube, puis SonarQube dépend de PostgreSQL. Ouvrir Jenkins sur `http://jenkins.your-domain.example:8081` et déverrouiller l’assistant avec le mot de passe initial lu localement avec la commande suivante. Créer un compte administrateur et configurer l’URL Jenkins sur cette même adresse.
 
 ```sh
 docker compose exec -T jenkins cat /var/jenkins_home/secrets/initialAdminPassword
 ```
 
-Ouvrir SonarQube sur `http://sonar.hakilox.com:8082`, terminer l’initialisation et changer immédiatement le mot de passe du compte initial. Créer manuellement le projet `devsecops-demo`, puis un jeton d’analyse propre à ce projet. Dans Jenkins, enregistrer ce jeton comme **Secret text**, ID `sonarqube-token`. Dans **Manage Jenkins → System**, ajouter une installation SonarQube nommée `SonarQube` avec l’URL interne `http://sonarqube:9000` et ce credential. Dans **Manage Jenkins → Tools**, configurer `SonarScanner` avec l’installation automatique ou avec le chemin de l’installation manuelle ci-dessous.
+Ouvrir SonarQube sur `http://sonar.your-domain.example:8082`, terminer l’initialisation et changer immédiatement le mot de passe du compte initial. Créer manuellement le projet `devsecops-demo`, puis un jeton d’analyse propre à ce projet. Dans Jenkins, enregistrer ce jeton comme **Secret text**, ID `sonarqube-token`. Dans **Manage Jenkins → System**, ajouter une installation SonarQube nommée `SonarQube` avec l’URL interne `http://sonarqube:9000` et ce credential. Dans **Manage Jenkins → Tools**, configurer `SonarScanner` avec l’installation automatique ou avec le chemin de l’installation manuelle ci-dessous.
 
 ```sh
 docker compose exec -T jenkins sh -ec '
@@ -120,7 +124,7 @@ docker compose up -d dojo-nginx dojo-celeryworker dojo-celerybeat
 docker compose ps -a
 ```
 
-Après la sortie réussie de `dojo-initializer`, ouvrir `http://dojo.hakilox.com:8081` avec le compte `admin` et le mot de passe du fichier `secrets/dojo_admin_password`. Pour ZAP et les imports de rapports, suivre le [guide des contrôles](controles.md).
+Après la sortie réussie de `dojo-initializer`, ouvrir `http://dojo.your-domain.example:8081` avec le compte `admin` et le mot de passe du fichier `secrets/dojo_admin_password`. Compose déclare une origine de confiance en HTTPS. Une connexion directe en HTTP peut rencontrer un refus CSRF lors d’une soumission. Le déploiement historique utilise un frontal TLS externe. Pour ZAP et les imports de rapports, suivre le [guide des contrôles](controles.md).
 
 ## Dépannage
 
@@ -131,7 +135,7 @@ Après la sortie réussie de `dojo-initializer`, ouvrir `http://dojo.hakilox.com
 | Nginx refuse un nom d’hôte ou renvoie 502 | Vérifier `/etc/hosts`, le port et l’en-tête Host, puis `docker compose ps -a` et les logs des services amont. |
 | SonarQube reste indisponible | Vérifier `vm.max_map_count`, la mémoire, le montage du secret et l’état PostgreSQL. |
 | Quality Gate en attente | Vérifier la tâche de calcul dans SonarQube, l’URL interne et le délai défini par `sonar.qualitygate.timeout`. Pour le pipeline historique à webhook, vérifier aussi les livraisons et la politique d’URL autorisées. |
-| DefectDojo signale une erreur de base ou de CSRF | Vérifier que le rôle et la base existent, puis faire correspondre l’origine exacte du navigateur à `DD_CSRF_TRUSTED_ORIGINS dans le service Django de Compose`. |
+| DefectDojo signale une erreur de base ou de CSRF | Vérifier que le rôle et la base existent, puis faire correspondre l’origine exacte du navigateur à `DD_CSRF_TRUSTED_ORIGINS` dans la configuration Django. |
 | Squid bloque un téléchargement | Relever le domaine et le code dans les logs, puis vérifier sa présence dans la liste d’autorisation du client dans `squid/squid.conf`. |
 
 Consulter les journaux localement avec `docker compose logs --tail 100 <service>`. Expurger identifiants, jetons, URL privées et données applicatives avant partage. Pour arrêter les services en conservant leurs données, exécuter `docker compose --profile security-tools down`.
