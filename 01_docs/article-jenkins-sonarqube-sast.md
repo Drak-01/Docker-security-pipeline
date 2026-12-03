@@ -110,7 +110,7 @@ Quelques choix à retenir :
 - **Mot de passe dans `.env`**, jamais dans le fichier Compose :
 
 ```dotenv
-SONAR_DB_PASSWORD=un_mot_de_passe_long_et_unique
+SONAR_DB_PASSWORD=
 ```
 
 Ajoute `.env` à `.gitignore`, puis démarre la stack :
