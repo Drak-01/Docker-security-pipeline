@@ -6,6 +6,8 @@ USER root
 
 # Aligné sur la version de local/trivy:server
 ARG TRIVY_VERSION=0.76.2
+ARG GITLEAKS_VERSION=8.30.1
+
 
 # pipefail : une erreur dans le grep ne doit pas masquer l'échec de la vérification (DL4006)
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
@@ -24,6 +26,17 @@ RUN set -eux; \
     install -m 0755 trivy /usr/local/bin/trivy; \
     rm -f /tmp/trivy*; \
     trivy --version
+# Gitleaks : recherche de secrets dans le code et l'historique Git
+RUN set -eux; \
+    f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"; \
+    base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"; \
+    curl -fsSLO "${base}/${f}"; \
+    curl -fsSLO "${base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"; \
+    grep " ${f}\$" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum -c -; \
+    tar -xzf "${f}" gitleaks; \
+    install -m 0755 gitleaks /usr/local/bin/gitleaks; \
+    rm -f /tmp/gitleaks*; \
+    gitleaks version
 WORKDIR /
 
 # Hadolint et Cosign : binaires copiés depuis des images épinglées par digest

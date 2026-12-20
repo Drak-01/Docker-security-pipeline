@@ -1,0 +1,29 @@
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout(true)
+        timeout(time: 30, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+
+    stages {
+        stage('PHASE 1 · Source Code') {
+            stages {
+                stage('J01 · Checkout') {
+                    steps {
+                        checkout scm
+                        sh 'git log -1 --oneline'
+                    }
+                }
+
+                stage('J02 - GitLeaks'){
+                    steps {
+                        sh 'git rev-parse --is-shallow-repository'
+                        sh 'gitleaks git --redact --no-banner .'
+                    }
+                }
+            }
+        }
+    }
+}

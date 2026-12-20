@@ -1,0 +1,13 @@
+pipeline {
+    agent any
+
+    stages {
+        stage('Bonjour') {
+            steps {
+                echo "Branche : ${env.BRANCH_NAME}"
+                sh 'git log -1 --online'
+            }
+        }
+    }
+}
+
